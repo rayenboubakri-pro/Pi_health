@@ -1,7 +1,6 @@
 # timeseries_achats_statistiques.py
 # Application Streamlit - Prévision des achats fournisseurs
-# Modèles statistiques purs: Holt-Winters + ETS
-
+# Version CORRIGÉE - Gestion des erreurs + Améliorations
 
 import streamlit as st
 import pandas as pd
@@ -113,7 +112,7 @@ with st.sidebar:
             if conn:
                 conn.close()
     
-    if st.button("🔄 Charger les données", type="primary", use_container_width=True):
+    if st.button("🔄 Charger les données", type="primary", key="load_data_btn", use_container_width=True):
         with st.spinner("⏳ Connexion à la base de données..."):
             df_achats, df_date, error = load_data()
             
@@ -181,8 +180,21 @@ if not amount_col:
     st.error("❌ Aucune colonne de montant trouvée")
     st.stop()
 
-# Agrégation quotidienne
-daily_purchases = df_merged.groupby('DT_JOURS')[amount_col].sum().reset_index()
+# Agrégation quotidienne - CORRIGÉ : utiliser la bonne colonne de date
+date_col = None
+for col in ['DT_JOURS', 'Date', 'DATE', 'Jour']:
+    if col in df_merged.columns:
+        date_col = col
+        break
+
+if not date_col:
+    date_col = df_merged.select_dtypes(include=['datetime64']).columns[0] if len(df_merged.select_dtypes(include=['datetime64']).columns) > 0 else None
+
+if not date_col:
+    st.error("❌ Aucune colonne de date trouvée")
+    st.stop()
+
+daily_purchases = df_merged.groupby(date_col)[amount_col].sum().reset_index()
 daily_purchases.columns = ['date', 'montant_total']
 daily_purchases = daily_purchases.sort_values('date')
 
@@ -677,7 +689,7 @@ if comparison_data:
 st.markdown("---")
 
 # ============================================================================
-# SECTION 7: PRÉVISIONS ET RECOMMANDATIONS
+# SECTION 7: PRÉVISIONS ET RECOMMANDATIONS (CORRIGÉE)
 # ============================================================================
 if st.session_state.get('hw_trained', False) or st.session_state.get('ets_trained', False):
     st.markdown("## 💡 Prévisions et Recommandations business")
@@ -715,44 +727,73 @@ if st.session_state.get('hw_trained', False) or st.session_state.get('ets_traine
     )
     st.plotly_chart(fig_forecast, use_container_width=True)
     
+    # ========== SECTION CORRIGÉE - GESTION DES ERREURS ==========
     if st.session_state.get('hw_trained', False):
-        total_forecast = forecast_df['Holt-Winters (€)'].sum()
-        avg_daily = total_forecast / forecast_days
-        max_day = forecast_df.loc[forecast_df['Holt-Winters (€)'].idxmax()]
-        min_day = forecast_df.loc[forecast_df['Holt-Winters (€)'].idxmin()]
+        # Vérifier que les données ne sont pas vides ou NaN
+        forecast_hw_values = st.session_state['forecast_hw']
         
-        col1, col2, col3, col4 = st.columns(4)
-        with col1:
-            st.metric("📦 Total prévu", f"{total_forecast:,.2f} €")
-        with col2:
-            st.metric("📊 Moyenne/jour", f"{avg_daily:.2f} €")
-        with col3:
-            st.metric("📈 Pic maximum", f"{max_day['Holt-Winters (€)']:.2f} €")
-        with col4:
-            st.metric("📉 Creux minimum", f"{min_day['Holt-Winters (€)']:.2f} €")
-        
-        st.markdown(f"""
-        <div class="success-box">
-            <h3>🎯 Actions recommandées pour réduire le stock dormant</h3>
-            <ul>
-                <li><strong>Commandes groupées</strong> : Regrouper les achats sur les jours creux (ex: {min_day['Date'].strftime('%d/%m/%Y')})</li>
-                <li><strong>Anticiper les pics</strong> : Préparer les stocks avant le {max_day['Date'].strftime('%d/%m/%Y')}</li>
-                <li><strong>Négociation fournisseurs</strong> : Utiliser les prévisions pour négocier des volumes</li>
-                <li><strong>Optimisation trésorerie</strong> : Planifier {total_forecast:,.2f} € sur la période</li>
-            </ul>
-            <p><strong>Impact estimé :</strong> Réduction du stock dormant de 15-25%</p>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        if max_day['Holt-Winters (€)'] > avg_daily * 2:
-            st.markdown(f"""
-            <div class="warning-box">
-                <strong>⚠️ ALERTE PIC D'ACHAT</strong><br>
-                Pic important prévu le {max_day['Date'].strftime('%d/%m/%Y')} : {max_day['Holt-Winters (€)']:.2f} € 
-                (soit {max_day['Holt-Winters (€)']/avg_daily:.1f}x la moyenne).<br>
-                Anticipez les commandes et la trésorerie !
-            </div>
-            """, unsafe_allow_html=True)
+        if forecast_hw_values is not None and len(forecast_hw_values) > 0:
+            # Nettoyer les valeurs NaN
+            clean_values = forecast_hw_values[~np.isnan(forecast_hw_values)]
+            
+            if len(clean_values) > 0:
+                total_forecast = clean_values.sum()
+                avg_daily = total_forecast / len(clean_values)
+                
+                # Trouver l'index du max/min avec gestion d'erreur
+                try:
+                    max_idx = np.nanargmax(forecast_hw_values)
+                    max_day_value = forecast_hw_values[max_idx]
+                    max_day_date = forecast_index[max_idx]
+                except (ValueError, IndexError):
+                    max_day_value = clean_values.max()
+                    max_day_date = forecast_index[np.where(forecast_hw_values == max_day_value)[0][0]] if len(np.where(forecast_hw_values == max_day_value)[0]) > 0 else forecast_index[0]
+                
+                try:
+                    min_idx = np.nanargmin(forecast_hw_values)
+                    min_day_value = forecast_hw_values[min_idx]
+                    min_day_date = forecast_index[min_idx]
+                except (ValueError, IndexError):
+                    min_day_value = clean_values.min()
+                    min_day_date = forecast_index[np.where(forecast_hw_values == min_day_value)[0][0]] if len(np.where(forecast_hw_values == min_day_value)[0]) > 0 else forecast_index[0]
+                
+                col1, col2, col3, col4 = st.columns(4)
+                with col1:
+                    st.metric("📦 Total prévu", f"{total_forecast:,.2f} €")
+                with col2:
+                    st.metric("📊 Moyenne/jour", f"{avg_daily:.2f} €")
+                with col3:
+                    st.metric("📈 Pic maximum", f"{max_day_value:.2f} €")
+                with col4:
+                    st.metric("📉 Creux minimum", f"{min_day_value:.2f} €")
+                
+                st.markdown(f"""
+                <div class="success-box">
+                    <h3>🎯 Actions recommandées pour réduire le stock dormant</h3>
+                    <ul>
+                        <li><strong>Commandes groupées</strong> : Regrouper les achats sur les jours creux (ex: {min_day_date.strftime('%d/%m/%Y')})</li>
+                        <li><strong>Anticiper les pics</strong> : Préparer les stocks avant le {max_day_date.strftime('%d/%m/%Y')}</li>
+                        <li><strong>Négociation fournisseurs</strong> : Utiliser les prévisions pour négocier des volumes</li>
+                        <li><strong>Optimisation trésorerie</strong> : Planifier {total_forecast:,.2f} € sur la période</li>
+                    </ul>
+                    <p><strong>Impact estimé :</strong> Réduction du stock dormant de 15-25%</p>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                # Alerte pic
+                if max_day_value > avg_daily * 2:
+                    st.markdown(f"""
+                    <div class="warning-box">
+                        <strong>⚠️ ALERTE PIC D'ACHAT</strong><br>
+                        Pic important prévu le {max_day_date.strftime('%d/%m/%Y')} : {max_day_value:.2f} € 
+                        (soit {max_day_value/avg_daily:.1f}x la moyenne).<br>
+                        Anticipez les commandes et la trésorerie !
+                    </div>
+                    """, unsafe_allow_html=True)
+            else:
+                st.warning("⚠️ Les prévisions contiennent uniquement des valeurs NaN. Vérifiez le modèle.")
+        else:
+            st.warning("⚠️ Aucune prévision disponible. Veuillez ré-entraîner le modèle.")
 
 # ============================================================================
 # FOOTER

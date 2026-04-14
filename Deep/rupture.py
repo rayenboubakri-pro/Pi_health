@@ -1,12 +1,13 @@
 # stock_rupture_risk_scoring.py
 # Deep Learning pour identifier les produits à risque de rupture
-# Version autonome - Données générées en interne
+# Version avec connexion SQL Server - Utilise les données réelles
 
 import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from datetime import datetime, timedelta
 from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
@@ -14,6 +15,7 @@ from sklearn.model_selection import train_test_split
 import torch
 import torch.nn as nn
 import torch.optim as optim
+import pyodbc
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -83,12 +85,6 @@ st.markdown("""
         transform: translateY(-5px);
         box-shadow: 0 4px 8px rgba(0,0,0,0.2);
     }
-    .metric-card {
-        background: #f8f9fa;
-        border-radius: 10px;
-        padding: 1rem;
-        text-align: center;
-    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -101,109 +97,333 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ============================================================================
-# GÉNÉRATION DE DONNÉES INTERNES
+# CONNEXION SQL SERVER
 # ============================================================================
-def generate_product_data(num_products=50, days=180):
-    """Génère des données de stock simulées pour les produits"""
-    
-    products = []
-    product_names = [
-        "Laptop Pro X1", "Smartphone Alpha", "Tablette Lite", "Écran 24p", "Souris Sans Fil",
-        "Clavier Méca", "Casque Audio BT", "Webcam HD", "Disque SSD 1To", "RAM 16Go",
-        "Carte Graphique", "Alimentation 650W", "Boîtier PC", "Ventilateur RGB", "Câble USB-C",
-        "Hub USB 3.0", "Adaptateur HDMI", "Station Accueil", "Micro Casque", "Enceinte Bluetooth",
-        "Routeur WiFi6", "Switch Réseau", "Carte Réseau", "Antenne WiFi", "Prise Connectée",
-        "Lampe LED", "Caméra Sécurité", "Détecteur Mouvement", "Sirène Alarme", "Kit Domotique",
-        "Imprimante Laser", "Scanner Document", "Papier A4", "Cartouche Encre", "Étiqueteuse",
-        "Projecteur", "Télécommande", "Support Mural", "Sacoche Transport", "Chargeur Rapide"
-    ]
-    
-    categories = ["Informatique", "Téléphonie", "Accessoires", "Réseau", "Domotique", "Bureau"]
-    
-    start_date = datetime.now() - timedelta(days=days)
-    dates = [start_date + timedelta(days=i) for i in range(days)]
-    
-    for i in range(num_products):
-        # Caractéristiques du produit
-        product_name = product_names[i % len(product_names)] + f" {i+1}"
-        category = categories[i % len(categories)]
-        
-        # Comportement de stock différent selon le risque
-        risk_type = np.random.choice(["low", "medium", "high", "critical"], p=[0.3, 0.3, 0.25, 0.15])
-        
-        if risk_type == "low":
-            base_stock = np.random.uniform(500, 1000)
-            trend = np.random.uniform(-0.05, 0.05)
-            volatility = np.random.uniform(0.05, 0.1)
-            seasonality_amp = np.random.uniform(0, 0.1)
-        elif risk_type == "medium":
-            base_stock = np.random.uniform(200, 500)
-            trend = np.random.uniform(-0.1, -0.02)
-            volatility = np.random.uniform(0.1, 0.2)
-            seasonality_amp = np.random.uniform(0.1, 0.2)
-        elif risk_type == "high":
-            base_stock = np.random.uniform(50, 200)
-            trend = np.random.uniform(-0.2, -0.08)
-            volatility = np.random.uniform(0.2, 0.35)
-            seasonality_amp = np.random.uniform(0.15, 0.3)
-        else:  # critical
-            base_stock = np.random.uniform(10, 50)
-            trend = np.random.uniform(-0.35, -0.15)
-            volatility = np.random.uniform(0.3, 0.5)
-            seasonality_amp = np.random.uniform(0.2, 0.4)
-        
-        # Générer la série temporelle
-        stock_series = []
-        purchases_series = []
-        
-        for j, date in enumerate(dates):
-            # Composante tendance
-            t = j / days
-            trend_component = base_stock * (1 + trend * t)
-            
-            # Composante saisonnière (hebdomadaire)
-            seasonal = seasonality_amp * base_stock * np.sin(2 * np.pi * (j % 7) / 7)
-            
-            # Bruit aléatoire
-            noise = np.random.normal(0, volatility * base_stock)
-            
-            stock = max(0, trend_component + seasonal + noise)
-            stock_series.append(stock)
-            
-            # Achats quotidiens (proportionnels à la demande)
-            purchases = max(0, np.random.normal(base_stock / 30, base_stock / 60))
-            purchases_series.append(purchases)
-        
-        # Ajouter quelques ruptures pour les produits à risque
-        if risk_type in ["high", "critical"]:
-            rupture_points = np.random.choice(range(days-30, days), size=np.random.randint(1, 4), replace=False)
-            for rp in rupture_points:
-                stock_series[rp:rp+5] = [max(0, stock_series[rp] * 0.1)] * 5
-        
-        products.append({
-            'product_id': i + 1,
-            'product_name': product_name,
-            'category': category,
-            'risk_type': risk_type,
-            'stock_series': stock_series,
-            'purchases_series': purchases_series,
-            'dates': dates
-        })
-    
-    return products
+class SQLServerConnection:
+    def __init__(self):
+        self.server = 'RAYEN_BOUBAKRI'
+        self.port = 1433
+        self.database = 'DW_PI'
+        self.username = 'talend'
+        self.password = 'talend'
+        self.connection_string = (
+            f"DRIVER={{ODBC Driver 17 for SQL Server}};"
+            f"SERVER={self.server},{self.port};"
+            f"DATABASE={self.database};"
+            f"UID={self.username};"
+            f"PWD={self.password};"
+            f"Encrypt=no;"
+            f"TrustServerCertificate=yes;"
+        )
+
+    def get_connection(self):
+        return pyodbc.connect(self.connection_string)
+
+    def execute_query(self, query):
+        try:
+            conn = self.get_connection()
+            df = pd.read_sql(query, conn)
+            conn.close()
+            return df
+        except Exception as e:
+            st.warning(f"Erreur requête: {str(e)[:300]}")
+            return pd.DataFrame()
+
+db = SQLServerConnection()
 
 # ============================================================================
-# MODÈLE LSTM POUR SCORING DE RISQUE
+# CHARGEMENT DES DONNÉES - VERSION CORRIGÉE
 # ============================================================================
-class RiskScoringLSTM(nn.Module):
-    """LSTM pour prédire le score de risque de rupture"""
-    def __init__(self, input_size, hidden_size=128, num_layers=2, dropout=0.2):
-        super(RiskScoringLSTM, self).__init__()
-        self.lstm = nn.LSTM(input_size, hidden_size, num_layers, batch_first=True, dropout=dropout)
-        self.dropout = nn.Dropout(dropout)
+@st.cache_data(ttl=3600)
+def load_sales_data():
+    """Charge les données de ventes depuis la base"""
+    QUERY_VENTES = """
+    SELECT
+        fv.TotalTtc,
+        fv.Quantity,
+        fv.DiscountPourcentage,
+        fv.FinalPrice,
+        fv.PayedAmount,
+        fv.fk_document,
+        fv.fk_clients,
+        fv.fk_product,
+        fv.fk_date,
+        p.Label AS ProductLabel,
+        p.Code AS ProductCode,
+        p.IsBlocked,
+        p.AutoStock,
+        b.BrandName,
+        c.CategoryName,
+        TRY_CAST(LEFT(CAST(fv.fk_date AS VARCHAR(8)), 4) AS INT) AS [Year],
+        TRY_CAST(SUBSTRING(CAST(fv.fk_date AS VARCHAR(8)), 5, 2) AS INT) AS [Month],
+        TRY_CAST(SUBSTRING(CAST(fv.fk_date AS VARCHAR(8)), 7, 2) AS INT) AS [Day]
+    FROM Fact_Vente fv
+    LEFT JOIN DimProducts p ON fv.fk_product = p.Id
+    LEFT JOIN DimProductBrands b ON TRY_CAST(p.Brand_Id AS INT) = b.Id
+    LEFT JOIN DimProductCategories c ON TRY_CAST(p.Category_Id AS INT) = c.Id
+    WHERE fv.TotalTtc IS NOT NULL
+      AND fv.Quantity IS NOT NULL
+      AND TRY_CAST(LEFT(CAST(fv.fk_date AS VARCHAR(8)), 4) AS INT) IS NOT NULL
+      AND TRY_CAST(SUBSTRING(CAST(fv.fk_date AS VARCHAR(8)), 5, 2) AS INT) BETWEEN 1 AND 12
+    ORDER BY fv.fk_product, fv.fk_date
+    """
+    return db.execute_query(QUERY_VENTES)
+
+@st.cache_data(ttl=3600)
+def load_stock_data():
+    """Charge les données de stock depuis Fact_Achat - Noms de colonnes corrigés"""
+    QUERY_STOCK = """
+    SELECT
+        fa.FK_Fournisseur,
+        fa.FK_Date,
+        fa.FK_Product,
+        fa.Purshace_Price_Ht,
+        fa.Purshace_PriceNetHt,
+        fa.Purshace_Price_Tva,
+        fa.Purshace_Price_Ttc,
+        fa.FinalPrice,
+        fa.Amount,
+        fa.quantite_actuelle_stock,
+        fa.StockValueCump,
+        fa.AlertQuantit,
+        p.Label AS ProductLabel,
+        p.Code AS ProductCode
+    FROM Fact_Achat fa
+    LEFT JOIN DimProducts p ON fa.FK_Product = p.Id
+    WHERE fa.quantite_actuelle_stock IS NOT NULL
+    ORDER BY fa.FK_Product, fa.FK_Date
+    """
+    return db.execute_query(QUERY_STOCK)
+
+@st.cache_data(ttl=3600)
+def load_purchase_data():
+    """Charge les données d'achat pour estimer les réapprovisionnements"""
+    QUERY_PURCHASE = """
+    SELECT
+        fa.FK_Fournisseur,
+        fa.FK_Date,
+        fa.FK_Product,
+        fa.Amount as PurchaseAmount,
+        fa.Purshace_Price_Ht,
+        p.Label AS ProductLabel
+    FROM Fact_Achat fa
+    LEFT JOIN DimProducts p ON fa.FK_Product = p.Id
+    WHERE fa.Amount IS NOT NULL AND fa.Amount > 0
+    ORDER BY fa.FK_Product, fa.FK_Date
+    """
+    return db.execute_query(QUERY_PURCHASE)
+
+@st.cache_data(ttl=3600)
+def load_products():
+    """Charge la liste des produits"""
+    QUERY_PRODUCTS = """
+    SELECT 
+        Id,
+        Code,
+        Label,
+        IsBlocked,
+        AutoStock,
+        Category_Id,
+        Brand_Id
+    FROM DimProducts
+    WHERE IsBlocked = 0 OR IsBlocked IS NULL
+    ORDER BY Label
+    """
+    return db.execute_query(QUERY_PRODUCTS)
+
+@st.cache_data(ttl=3600)
+def load_date_dimension():
+    """Charge la dimension date"""
+    QUERY_DATES = """
+    SELECT 
+        ID_JOURS,
+        DT_JOURS,
+        YEAR,
+        MONTH,
+        DAY_OF_WEEK,
+        NAME_DAY_WEEK
+    FROM DIM_DATE
+    ORDER BY ID_JOURS
+    """
+    return db.execute_query(QUERY_DATES)
+
+# ============================================================================
+# TRAITEMENT DES DONNÉES - VERSION CORRIGÉE
+# ============================================================================
+def prepare_timeseries_data(sales_df, stock_df, purchase_df, product_id, lookback_days=90):
+    """Prépare les séries temporelles pour un produit donné"""
+    
+    # Filtrer pour le produit
+    product_sales = sales_df[sales_df['fk_product'] == product_id].copy()
+    
+    if product_sales.empty:
+        return None, None, None
+    
+    # Créer une colonne Date à partir de Year, Month, Day
+    product_sales['Date'] = pd.to_datetime(
+        product_sales['Year'].astype(str) + '-' + 
+        product_sales['Month'].astype(str) + '-' + 
+        product_sales['Day'].astype(str),
+        errors='coerce'
+    )
+    
+    # Supprimer les dates invalides
+    product_sales = product_sales.dropna(subset=['Date'])
+    
+    if product_sales.empty:
+        return None, None, None
+    
+    # Agrégation quotidienne des ventes
+    daily_sales = product_sales.groupby('Date')['Quantity'].sum().reset_index()
+    daily_sales = daily_sales.set_index('Date').asfreq('D', fill_value=0).reset_index()
+    
+    # Préparer les données de stock - CORRIGÉ: utiliser FK_Product au lieu de FK_Product
+    if not stock_df.empty and 'FK_Product' in stock_df.columns:
+        product_stock = stock_df[stock_df['FK_Product'] == product_id].copy()
+        
+        if not product_stock.empty and 'FK_Date' in product_stock.columns:
+            # Convertir FK_Date en date
+            product_stock['Date'] = pd.to_datetime(
+                product_stock['FK_Date'].astype(str),
+                errors='coerce'
+            )
+            product_stock = product_stock.dropna(subset=['Date'])
+            
+            if not product_stock.empty:
+                # Prendre la dernière valeur de stock par jour
+                stock_series = product_stock.groupby('Date')['quantite_actuelle_stock'].last().reset_index()
+                stock_series = stock_series.set_index('Date').asfreq('D', method='ffill').reset_index()
+            else:
+                stock_series = pd.DataFrame({'Date': daily_sales['Date'], 'quantite_actuelle_stock': 0})
+        else:
+            stock_series = pd.DataFrame({'Date': daily_sales['Date'], 'quantite_actuelle_stock': 0})
+    else:
+        # Si pas de données de stock, estimer à partir des ventes et achats
+        stock_series = pd.DataFrame({'Date': daily_sales['Date']})
+        
+        # Récupérer les achats pour ce produit
+        product_purchases = purchase_df[purchase_df['FK_Product'] == product_id].copy() if purchase_df is not None else pd.DataFrame()
+        if not product_purchases.empty and 'FK_Date' in product_purchases.columns:
+            product_purchases['Date'] = pd.to_datetime(
+                product_purchases['FK_Date'].astype(str),
+                errors='coerce'
+            )
+            product_purchases = product_purchases.dropna(subset=['Date'])
+            daily_purchases = product_purchases.groupby('Date')['PurchaseAmount'].sum().reset_index()
+        else:
+            daily_purchases = pd.DataFrame({'Date': [], 'PurchaseAmount': []})
+        
+        # Simulation du stock initial
+        initial_stock = max(daily_sales['Quantity'].sum() * 2, 1000)
+        stock = initial_stock
+        stock_values = []
+        
+        # Créer un DataFrame avec toutes les dates
+        all_dates = pd.DataFrame({'Date': pd.date_range(
+            start=daily_sales['Date'].min(), 
+            end=daily_sales['Date'].max(), 
+            freq='D'
+        )})
+        
+        for date in all_dates['Date']:
+            # Ventes du jour
+            sales_today = daily_sales[daily_sales['Date'] == date]['Quantity'].sum() if date in daily_sales['Date'].values else 0
+            
+            # Achats du jour
+            purchase_today = daily_purchases[daily_purchases['Date'] == date]['PurchaseAmount'].sum() if not daily_purchases.empty and date in daily_purchases['Date'].values else 0
+            
+            stock = max(0, stock - sales_today + purchase_today)
+            stock_values.append(stock)
+        
+        stock_series['quantite_actuelle_stock'] = stock_values
+    
+    # Fusionner ventes et stock
+    merged = pd.merge(daily_sales, stock_series, on='Date', how='left')
+    merged['stock'] = merged['quantite_actuelle_stock'].fillna(method='ffill').fillna(0)
+    
+    # Calcul des métriques
+    if len(merged) > 30:
+        avg_daily_sales = merged['Quantity'].rolling(window=30, min_periods=1).mean()
+        std_daily_sales = merged['Quantity'].rolling(window=30, min_periods=1).std()
+    else:
+        avg_daily_sales = merged['Quantity'].rolling(window=7, min_periods=1).mean()
+        std_daily_sales = merged['Quantity'].rolling(window=7, min_periods=1).std()
+    
+    merged['safety_stock'] = avg_daily_sales * 2  # 2 jours de sécurité
+    merged['reorder_point'] = avg_daily_sales * 5 + merged['safety_stock']  # 5 jours de lead time
+    
+    # Éviter division par zéro
+    merged['reorder_point'] = merged['reorder_point'].replace(0, 1)
+    merged['stock_ratio'] = merged['stock'] / merged['reorder_point']
+    merged['stock_ratio'] = merged['stock_ratio'].clip(0, 2)
+    
+    # Détection des ruptures historiques (stock < stock sécurité)
+    merged['is_rupture'] = merged['stock'] < merged['safety_stock']
+    
+    # Prendre les dernières N jours
+    merged = merged.tail(lookback_days)
+    
+    return merged, daily_sales, stock_series
+
+def calculate_risk_score_from_data(product_data):
+    """Calcule le score de risque à partir des données réelles"""
+    
+    if product_data is None or len(product_data) < 30:
+        return 0
+    
+    stock = product_data['stock'].values
+    sales = product_data['Quantity'].values
+    stock_ratio = product_data['stock_ratio'].values
+    
+    current_stock = stock[-1] if len(stock) > 0 else 0
+    avg_stock = np.mean(stock) if len(stock) > 0 else 1
+    
+    # Score niveau stock (40 points)
+    if avg_stock > 0:
+        stock_score = max(0, min(40, (1 - current_stock / avg_stock) * 40))
+    else:
+        stock_score = 40 if current_stock == 0 else 0
+    
+    # Score tendance des ventes (30 points)
+    if len(sales) >= 14:
+        recent_sales = np.mean(sales[-7:]) if len(sales) >= 7 else np.mean(sales)
+        previous_sales = np.mean(sales[-14:-7]) if len(sales) >= 14 else np.mean(sales)
+        if previous_sales > 0:
+            sales_trend = max(0, (previous_sales - recent_sales) / previous_sales)
+        else:
+            sales_trend = 0.5 if recent_sales > 0 else 0
+    else:
+        sales_trend = 0
+    trend_score = min(30, sales_trend * 60)
+    
+    # Score volatilité des ventes (20 points)
+    if len(sales) > 1:
+        returns = np.diff(sales) / (sales[:-1] + 1)
+        vol = np.std(returns) if len(returns) > 0 else 0
+    else:
+        vol = 0
+    vol_score = min(20, vol * 40)
+    
+    # Score historique des ruptures (10 points)
+    if 'is_rupture' in product_data.columns:
+        rupture_history = product_data['is_rupture'].mean()
+    else:
+        rupture_history = np.mean(stock_ratio < 0.2) if len(stock_ratio) > 0 else 0
+    history_score = rupture_history * 10
+    
+    return stock_score + trend_score + vol_score + history_score
+
+# ============================================================================
+# MODÈLE LSTM
+# ============================================================================
+class RiskLSTM(nn.Module):
+    def __init__(self, input_size=3, hidden_size=128, num_layers=2):
+        super(RiskLSTM, self).__init__()
+        self.lstm = nn.LSTM(input_size, hidden_size, num_layers, batch_first=True, dropout=0.2)
         self.fc1 = nn.Linear(hidden_size, 64)
         self.fc2 = nn.Linear(64, 32)
         self.fc3 = nn.Linear(32, 1)
+        self.dropout = nn.Dropout(0.2)
         self.relu = nn.ReLU()
         
     def forward(self, x):
@@ -213,593 +433,397 @@ class RiskScoringLSTM(nn.Module):
         out = torch.sigmoid(self.fc3(out))
         return out
 
-# ============================================================================
-# FONCTIONS D'EXTRACTION DE FEATURES
-# ============================================================================
-def extract_product_features(stock_series):
-    """Extrait les features clés d'un produit pour la prédiction de risque"""
-    if len(stock_series) < 30:
+def prepare_lstm_features(product_data):
+    """Prépare les features pour le modèle LSTM"""
+    if product_data is None or len(product_data) < 30:
         return None
     
-    stock_array = np.array(stock_series)
+    features = pd.DataFrame({
+        'stock_ratio': product_data['stock_ratio'].values,
+        'sales_ma7': product_data['Quantity'].rolling(7).mean().values,
+        'stock_change': product_data['stock'].pct_change().fillna(0).values
+    })
     
-    features = {}
+    # Remplacer les infinis et NaN
+    features = features.replace([np.inf, -np.inf], 0).fillna(0)
     
-    # Statistiques de stock
-    features['stock_mean'] = np.mean(stock_array)
-    features['stock_std'] = np.std(stock_array)
-    features['stock_min'] = np.min(stock_array)
-    features['stock_max'] = np.max(stock_array)
-    features['stock_trend'] = (stock_array[-1] - stock_array[0]) / (stock_array[0] + 1)
+    # Normalisation
+    scaler = MinMaxScaler()
+    features_scaled = scaler.fit_transform(features)
     
-    # Tendance (dernières semaines)
-    last_week = np.mean(stock_array[-7:])
-    prev_week = np.mean(stock_array[-14:-7])
-    features['weekly_change'] = (last_week - prev_week) / (prev_week + 1)
-    
-    # Volatilité
-    returns = np.diff(stock_array) / (stock_array[:-1] + 1)
-    features['volatility'] = np.std(returns)
-    
-    # Périodes de tension
-    features['low_stock_ratio'] = np.mean(stock_array < np.mean(stock_array) * 0.3)
-    
-    # Coefficient de variation
-    features['cv'] = features['stock_std'] / (features['stock_mean'] + 1)
-    
-    # Taux d'épuisement
-    features['depletion_rate'] = -np.mean(np.diff(stock_array)) / (features['stock_mean'] + 1)
-    
-    # Nombre de jours sous seuil critique
-    threshold = np.mean(stock_array) * 0.2
-    features['days_below_threshold'] = np.sum(stock_array < threshold)
-    
-    return features
+    return torch.FloatTensor(features_scaled).unsqueeze(0), scaler
 
-def compute_rupture_risk_score(stock_series):
-    """Calcule un score de risque de rupture (0-100)"""
-    if len(stock_series) < 30:
-        return 0
+def predict_risk_lstm(product_data, model=None):
+    """Prédit le risque avec LSTM"""
+    result = prepare_lstm_features(product_data)
+    if result is None:
+        return 0.5
     
-    stock_array = np.array(stock_series)
-    scores = []
+    features, scaler = result
     
-    # 1. Niveau de stock actuel (30 points)
-    current_stock = stock_array[-1]
-    avg_stock = np.mean(stock_array)
-    stock_ratio = min(1, current_stock / (avg_stock + 1))
-    stock_score = (1 - stock_ratio) * 30
-    scores.append(stock_score)
+    if model is None:
+        model = RiskLSTM(input_size=3)
+        model.eval()
     
-    # 2. Tendance (25 points)
-    last_week = np.mean(stock_array[-7:])
-    prev_week = np.mean(stock_array[-14:-7])
-    if prev_week > 0:
-        trend = max(0, (prev_week - last_week) / prev_week)
+    with torch.no_grad():
+        prediction = model(features).item()
+    
+    return prediction * 100  # Convertir en score 0-100
+
+# ============================================================================
+# INTERFACE PRINCIPALE
+# ============================================================================
+
+# Configuration
+st.sidebar.header("⚙️ Paramètres")
+risk_threshold = st.sidebar.slider("Seuil critique (%)", 50, 85, 70)
+prediction_days = st.sidebar.slider("Jours de prédiction", 7, 60, 30)
+lookback_days = st.sidebar.slider("Historique à analyser (jours)", 30, 180, 90)
+
+# Filtres
+st.sidebar.header("🔍 Filtres")
+try:
+    products_df = load_products()
+    if not products_df.empty:
+        all_products = products_df['Label'].dropna().tolist()
+        selected_products = st.sidebar.multiselect("Produits (vide = tous)", all_products, default=[])
     else:
-        trend = 0
-    trend_score = min(25, trend * 100)
-    scores.append(trend_score)
-    
-    # 3. Volatilité (15 points)
-    returns = np.diff(stock_array) / (stock_array[:-1] + 1)
-    volatility = np.std(returns)
-    volatility_score = min(15, volatility * 50)
-    scores.append(volatility_score)
-    
-    # 4. Historique de rupture (20 points)
-    threshold = avg_stock * 0.2
-    rupture_history = np.mean(stock_array < threshold)
-    history_score = rupture_history * 20
-    scores.append(history_score)
-    
-    # 5. Vitesse d'épuisement (10 points)
-    depletion = -np.mean(np.diff(stock_array)) / (avg_stock + 1)
-    depletion_score = min(10, max(0, depletion * 100))
-    scores.append(depletion_score)
-    
-    return sum(scores)
+        st.sidebar.warning("Aucun produit trouvé dans la base")
+        selected_products = []
+except Exception as e:
+    st.sidebar.warning(f"Erreur chargement produits: {e}")
+    selected_products = []
+    products_df = pd.DataFrame()
 
-# ============================================================================
-# CHARGEMENT ET ANALYSE DES DONNÉES
-# ============================================================================
-
-st.markdown("### 📅 Configuration de l'analyse")
-
-col1, col2 = st.columns(2)
-with col1:
-    num_products = st.slider("Nombre de produits à analyser", 20, 100, 50)
-with col2:
-    analysis_days = st.slider("Période d'analyse (jours)", 90, 365, 180)
-
-if st.button("🚀 LANCER L'ANALYSE DE TOUS LES PRODUITS", type="primary", use_container_width=True):
-    with st.spinner(f"Génération et analyse des données pour {num_products} produits..."):
+if st.sidebar.button("🚀 LANCER L'ANALYSE", type="primary", use_container_width=True):
+    
+    with st.spinner("Chargement et analyse des données..."):
+        # Charger les données
+        sales_df = load_sales_data()
+        stock_df = load_stock_data()
+        purchase_df = load_purchase_data()
         
-        # Générer les données
-        products = generate_product_data(num_products, analysis_days)
+        if sales_df.empty:
+            st.error("❌ Aucune donnée de vente trouvée dans la base")
+            st.stop()
         
-        st.session_state['products'] = products
-        st.success(f"✅ {len(products)} produits générés avec succès!")
-
-# ============================================================================
-# ANALYSE DES RISQUES
-# ============================================================================
-if 'products' in st.session_state:
-    st.markdown("---")
-    st.markdown("## 🔍 Analyse des risques de rupture par produit")
-    
-    # Paramètres
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        min_days = st.slider("Nombre minimum de jours d'historique", 30, 90, 30)
-    with col2:
-        risk_threshold = st.slider("Seuil de risque critique (%)", 50, 90, 70)
-    with col3:
-        show_top_n = st.selectbox("Afficher Top N produits", [10, 20, 30, 50])
-    
-    if st.button("🎯 IDENTIFIER LES PRODUITS À RISQUE", type="primary", use_container_width=True):
-        products = st.session_state['products']
+        # Filtrer les produits si nécessaire
+        if selected_products and not products_df.empty:
+            product_ids = products_df[products_df['Label'].isin(selected_products)]['Id'].tolist()
+            sales_df = sales_df[sales_df['fk_product'].isin(product_ids)]
         
-        all_products_risk = []
+        # Obtenir la liste des produits uniques
+        product_list = sales_df['fk_product'].unique()
+        
+        if len(product_list) == 0:
+            st.warning("Aucun produit trouvé avec les filtres sélectionnés")
+            st.stop()
+        
+        # Analyse des risques pour chaque produit
+        results = []
+        products_data = {}
+        
         progress_bar = st.progress(0)
         status_text = st.empty()
         
-        for idx, product in enumerate(products):
-            status_text.text(f"Analyse produit {idx+1}/{len(products)}: {product['product_name']}...")
+        for idx, product_id in enumerate(product_list):
+            status_text.text(f"Analyse du produit {idx+1}/{len(product_list)}...")
             
-            stock_series = product['stock_series']
-            
-            if len(stock_series) < min_days:
-                continue
-            
-            # Extraire features
-            features = extract_product_features(stock_series)
-            
-            if features:
-                # Calculer score de risque
-                risk_score = compute_rupture_risk_score(stock_series)
-                
-                # Déterminer si rupture réelle dans l'historique
-                avg_stock = np.mean(stock_series)
-                threshold = avg_stock * 0.2
-                actual_rupture = np.any(np.array(stock_series) < threshold)
-                
-                all_products_risk.append({
-                    'product_id': product['product_id'],
-                    'product_name': product['product_name'],
-                    'category': product['category'],
-                    'risk_score': risk_score,
-                    'risk_level': 'Critique' if risk_score > risk_threshold else 'Élevé' if risk_score > 50 else 'Moyen' if risk_score > 30 else 'Faible',
-                    'stock_mean': features['stock_mean'],
-                    'stock_trend': features['stock_trend'],
-                    'volatility': features['volatility'],
-                    'depletion_rate': features['depletion_rate'],
-                    'actual_rupture': actual_rupture,
-                    'simulated_risk': product['risk_type']
-                })
-            
-            progress_bar.progress((idx + 1) / len(products))
-        
-        progress_bar.empty()
-        status_text.empty()
-        
-        if all_products_risk:
-            risk_df = pd.DataFrame(all_products_risk)
-            risk_df = risk_df.sort_values('risk_score', ascending=False)
-            
-            st.session_state['risk_df'] = risk_df
-            
-            # =================================================================
-            # DASHBOARD DES RISQUES
-            # =================================================================
-            
-            # Statistiques globales
-            st.markdown("## 📊 Synthèse des risques")
-            
-            col1, col2, col3, col4, col5 = st.columns(5)
-            with col1:
-                st.metric("📦 Produits analysés", len(risk_df))
-            with col2:
-                n_critical = len(risk_df[risk_df['risk_level'] == 'Critique'])
-                st.metric("🔴 Produits critiques", n_critical, delta=f"{n_critical/len(risk_df)*100:.0f}%")
-            with col3:
-                n_high = len(risk_df[risk_df['risk_level'] == 'Élevé'])
-                st.metric("🟠 Risque élevé", n_high)
-            with col4:
-                n_medium = len(risk_df[risk_df['risk_level'] == 'Moyen'])
-                st.metric("🟡 Risque moyen", n_medium)
-            with col5:
-                st.metric("📊 Score moyen", f"{risk_df['risk_score'].mean():.1f}/100")
-            
-            # Top produits à risque
-            st.markdown(f"## 🚨 TOP {show_top_n} - Produits les plus à risque de rupture")
-            
-            top_risk = risk_df.head(show_top_n)
-            
-            for idx, row in top_risk.iterrows():
-                risk_class = "risk-score-critical" if row['risk_level'] == 'Critique' else "risk-score-high" if row['risk_level'] == 'Élevé' else "risk-score-medium" if row['risk_level'] == 'Moyen' else "risk-score-low"
-                
-                col1, col2, col3, col4, col5 = st.columns([3, 1, 1, 1, 1])
-                with col1:
-                    st.markdown(f"""
-                    <div class="product-card">
-                        <strong>{row['product_name']}</strong><br>
-                        <small>ID: {row['product_id']} | {row['category']}</small>
-                    </div>
-                    """, unsafe_allow_html=True)
-                with col2:
-                    st.markdown(f'<div class="{risk_class}" style="font-size: 1rem; padding: 10px;">{row["risk_score"]:.0f}<br><small>Score</small></div>', unsafe_allow_html=True)
-                with col3:
-                    trend_color = "🟢" if row['stock_trend'] > 0 else "🔴"
-                    st.metric("Tendance", f"{trend_color} {abs(row['stock_trend']):.1%}")
-                with col4:
-                    st.metric("Volatilité", f"{row['volatility']:.2%}")
-                with col5:
-                    st.metric("Historique", "⚠️ Rupture" if row['actual_rupture'] else "✅ OK")
-            
-            # Graphique des risques
-            st.markdown("## 📈 Distribution des scores de risque")
-            
-            col1, col2 = st.columns(2)
-            
-            with col1:
-                fig_hist = px.histogram(risk_df, x='risk_score', nbins=20, 
-                                         title="Distribution des scores de risque",
-                                         color_discrete_sequence=['#dc3545'])
-                fig_hist.update_layout(xaxis_title="Score de risque", yaxis_title="Nombre de produits")
-                st.plotly_chart(fig_hist, use_container_width=True)
-            
-            with col2:
-                fig_box = px.box(risk_df, y='risk_score', title="Boxplot des scores de risque",
-                                color_discrete_sequence=['#fd7e14'])
-                st.plotly_chart(fig_box, use_container_width=True)
-            
-            # Heatmap des caractéristiques
-            st.markdown("## 🔥 Matrice de corrélation des risques")
-            
-            corr_cols = ['risk_score', 'stock_trend', 'volatility', 'depletion_rate']
-            corr_matrix = risk_df[corr_cols].corr()
-            
-            fig_corr = px.imshow(corr_matrix, text_auto=True, aspect="auto",
-                                 title="Corrélation entre indicateurs de risque",
-                                 color_continuous_scale='RdBu_r')
-            st.plotly_chart(fig_corr, use_container_width=True)
-            
-            # Analyse par niveau de risque
-            st.markdown("## 📊 Analyse par niveau de risque")
-            
-            risk_levels = risk_df.groupby('risk_level').agg({
-                'product_id': 'count',
-                'risk_score': 'mean',
-                'volatility': 'mean'
-            }).reset_index()
-            risk_levels.columns = ['Niveau', 'Nombre', 'Score moyen', 'Volatilité moyenne']
-            
-            col1, col2 = st.columns(2)
-            with col1:
-                fig_pie = px.pie(risk_levels, values='Nombre', names='Niveau', 
-                                 title="Répartition par niveau de risque",
-                                 color='Niveau',
-                                 color_discrete_map={'Critique': '#dc3545', 'Élevé': '#fd7e14', 
-                                                    'Moyen': '#ffc107', 'Faible': '#28a745'})
-                st.plotly_chart(fig_pie, use_container_width=True)
-            
-            with col2:
-                fig_bar = px.bar(risk_levels, x='Niveau', y='Score moyen',
-                                 title="Score moyen par niveau",
-                                 color='Niveau',
-                                 color_discrete_map={'Critique': '#dc3545', 'Élevé': '#fd7e14', 
-                                                    'Moyen': '#ffc107', 'Faible': '#28a745'})
-                st.plotly_chart(fig_bar, use_container_width=True)
-            
-            # Analyse par catégorie
-            st.markdown("## 🏷️ Analyse par catégorie de produit")
-            
-            category_analysis = risk_df.groupby('category').agg({
-                'product_id': 'count',
-                'risk_score': 'mean',
-                'volatility': 'mean'
-            }).reset_index()
-            category_analysis.columns = ['Catégorie', 'Nb produits', 'Score moyen', 'Volatilité moyenne']
-            category_analysis = category_analysis.sort_values('Score moyen', ascending=False)
-            
-            fig_cat = px.bar(category_analysis, x='Catégorie', y='Score moyen',
-                            title="Score de risque moyen par catégorie",
-                            color='Score moyen', color_continuous_scale='Reds')
-            st.plotly_chart(fig_cat, use_container_width=True)
-            
-            # Visualisation des séries temporelles des produits critiques
-            st.markdown("## 📉 Évolution du stock - Produits critiques")
-            
-            critical_products = risk_df[risk_df['risk_level'] == 'Critique'].head(5)
-            
-            if not critical_products.empty:
-                fig = make_subplots(rows=len(critical_products), cols=1, 
-                                   subplot_titles=critical_products['product_name'].tolist())
-                
-                for i, (idx, row) in enumerate(critical_products.iterrows()):
-                    product = next(p for p in products if p['product_id'] == row['product_id'])
-                    dates = product['dates']
-                    stock = product['stock_series']
-                    
-                    fig.add_trace(
-                        go.Scatter(x=dates, y=stock, mode='lines', name=row['product_name'],
-                                  line=dict(color='#dc3545', width=2)),
-                        row=i+1, col=1
-                    )
-                    
-                    # Ajouter seuil critique
-                    threshold = np.mean(stock) * 0.2
-                    fig.add_hline(y=threshold, line_dash="dash", line_color="orange",
-                                 row=i+1, col=1)
-                
-                fig.update_layout(height=400*len(critical_products), showlegend=False,
-                                 title_text="Évolution des stocks - Produits critiques")
-                fig.update_xaxes(title_text="Date")
-                fig.update_yaxes(title_text="Stock")
-                st.plotly_chart(fig, use_container_width=True)
-            else:
-                st.info("Aucun produit critique détecté")
-            
-            # Détail de tous les produits
-            st.markdown("## 📋 Liste complète des produits analysés")
-            
-            display_df = risk_df.copy()
-            display_df['risk_score'] = display_df['risk_score'].apply(lambda x: f"{x:.1f}/100")
-            display_df['stock_trend'] = display_df['stock_trend'].apply(lambda x: f"{x:+.1%}")
-            display_df['volatility'] = display_df['volatility'].apply(lambda x: f"{x:.2%}")
-            display_df['depletion_rate'] = display_df['depletion_rate'].apply(lambda x: f"{x:.2%}")
-            
-            st.dataframe(display_df[['product_name', 'category', 'risk_level', 'risk_score', 
-                                    'stock_trend', 'volatility', 'depletion_rate', 'actual_rupture']], 
-                        use_container_width=True)
-            
-            # Export
-            st.markdown("## 📤 Export des résultats")
-            csv = risk_df.to_csv(index=False).encode('utf-8')
-            st.download_button(
-                label="📥 Télécharger l'analyse des risques (CSV)",
-                data=csv,
-                file_name=f"rupture_risk_analysis_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
-                mime="text/csv"
+            # Préparer les séries temporelles
+            product_data, daily_sales, stock_series = prepare_timeseries_data(
+                sales_df, stock_df, purchase_df, product_id, lookback_days
             )
             
-            # Recommandations
-            st.markdown("## 💡 Recommandations stratégiques")
+            if product_data is None or len(product_data) < 30:
+                continue
             
-            critical_products = risk_df[risk_df['risk_level'] == 'Critique']
-            high_risk_products = risk_df[risk_df['risk_level'] == 'Élevé']
+            products_data[product_id] = product_data
             
+            # Récupérer infos produit
+            product_info = products_df[products_df['Id'] == product_id]
+            product_label = product_info['Label'].iloc[0] if not product_info.empty else f"Produit {product_id}"
+            product_code = product_info['Code'].iloc[0] if not product_info.empty else ""
+            
+            # Calculer score de risque
+            risk_score = calculate_risk_score_from_data(product_data)
+            
+            # Prédiction LSTM
+            lstm_score = predict_risk_lstm(product_data)
+            final_score = (risk_score + lstm_score) / 2
+            
+            # Déterminer niveau
+            if final_score >= risk_threshold:
+                risk_level = "Critique"
+                risk_icon = "🔴"
+            elif final_score >= risk_threshold - 20:
+                risk_level = "Élevé"
+                risk_icon = "🟠"
+            elif final_score >= 30:
+                risk_level = "Moyen"
+                risk_icon = "🟡"
+            else:
+                risk_level = "Faible"
+                risk_icon = "🟢"
+            
+            # Calculer métriques
+            current_stock = product_data['stock'].iloc[-1] if len(product_data) > 0 else 0
+            avg_stock = product_data['stock'].mean() if len(product_data) > 0 else 0
+            
+            # Tendance des ventes
+            if len(product_data) >= 14:
+                recent_sales = product_data['Quantity'].tail(7).mean()
+                prev_sales = product_data['Quantity'].tail(14).head(7).mean()
+                if prev_sales > 0:
+                    trend_pct = (recent_sales - prev_sales) / prev_sales
+                else:
+                    trend_pct = 0
+            else:
+                trend_pct = 0
+            
+            # Volatilité
+            sales_vol = product_data['Quantity'].std() / (product_data['Quantity'].mean() + 1)
+            
+            # Détection rupture récente
+            recent_rupture = product_data['is_rupture'].tail(7).any() if 'is_rupture' in product_data.columns else False
+            
+            results.append({
+                'ID': int(product_id),
+                'Code': product_code,
+                'Produit': product_label,
+                'Score risque': round(final_score, 1),
+                'Score LSTM': round(lstm_score, 1),
+                'Score classique': round(risk_score, 1),
+                'Niveau': risk_level,
+                'Icône': risk_icon,
+                'Stock actuel': round(current_stock, 0),
+                'Stock moyen': round(avg_stock, 0),
+                'Tendance ventes': f"{'+' if trend_pct > 0 else ''}{trend_pct:.1%}",
+                'Volatilité ventes': f"{sales_vol:.2%}",
+                'Rupture récente': "Oui" if recent_rupture else "Non",
+                'Quantité vendue (30j)': round(product_data['Quantity'].tail(30).sum(), 0)
+            })
+            
+            progress_bar.progress((idx + 1) / len(product_list))
+        
+        status_text.text("Analyse terminée !")
+        progress_bar.empty()
+        
+        if results:
+            df_results = pd.DataFrame(results)
+            df_results = df_results.sort_values('Score risque', ascending=False)
+            
+            st.session_state['results'] = df_results
+            st.session_state['products_data'] = products_data
+            st.session_state['product_list'] = product_list
+            
+            st.success(f"✅ Analyse terminée - {len(results)} produits analysés")
+        else:
+            st.warning("Aucun produit n'a pu être analysé (période insuffisante)")
+
+# Affichage des résultats
+if 'results' in st.session_state:
+    df_results = st.session_state['results']
+    products_data = st.session_state['products_data']
+    
+    # KPI
+    col1, col2, col3, col4, col5 = st.columns(5)
+    with col1:
+        st.metric("📦 Total produits", len(df_results))
+    with col2:
+        critical = len(df_results[df_results['Niveau'] == 'Critique'])
+        st.metric("🔴 Risque critique", critical, delta=f"{critical/len(df_results)*100:.0f}%" if len(df_results) > 0 else "0%")
+    with col3:
+        high = len(df_results[df_results['Niveau'] == 'Élevé'])
+        st.metric("🟠 Risque élevé", high)
+    with col4:
+        st.metric("📊 Score moyen", f"{df_results['Score risque'].mean():.1f}")
+    with col5:
+        st.metric("⚠️ Ruptures récentes", df_results['Rupture récente'].value_counts().get('Oui', 0))
+    
+    st.markdown("---")
+    
+    # Top produits à risque
+    st.subheader("🚨 TOP 10 - Produits les plus à risque")
+    
+    top10 = df_results.head(10)
+    
+    for _, row in top10.iterrows():
+        col1, col2, col3, col4, col5 = st.columns([3, 1, 1, 1, 1])
+        
+        with col1:
             st.markdown(f"""
-            <div style="background-color: #f8f9fa; padding: 1.5rem; border-radius: 10px;">
-                <h4>🎯 Actions prioritaires</h4>
-                <ul>
-                    <li><strong>🔴 {len(critical_products)} produits critiques</strong> : Action immédiate requise - Commander en urgence</li>
-                    <li><strong>🟠 {len(high_risk_products)} produits à risque élevé</strong> : Surveillance renforcée - Commande préventive</li>
-                    <li><strong>📊 Score de risque moyen : {risk_df['risk_score'].mean():.1f}/100</strong></li>
-                </ul>
-                <h4>📋 Plan d'action recommandé</h4>
-                <ol>
-                    <li><strong>Pour les produits critiques ({len(critical_products)} produits)</strong> : 
-                        <ul>
-                            <li>Commande d'urgence dans les 24h</li>
-                            <li>Contacter les fournisseurs prioritaires</li>
-                            <li>Activer les stocks de sécurité</li>
-                        </ul>
-                    </li>
-                    <li><strong>Pour les produits à risque élevé ({len(high_risk_products)} produits)</strong> : 
-                        <ul>
-                            <li>Commande préventive dans les 5 jours</li>
-                            <li>Augmenter le stock de sécurité de 30%</li>
-                            <li>Mettre en place une alerte quotidienne</li>
-                        </ul>
-                    </li>
-                    <li><strong>Pour les produits volatils</strong> : 
-                        <ul>
-                            <li>Réviser les niveaux de réapprovisionnement</li>
-                            <li>Mettre en place un suivi hebdomadaire</li>
-                        </ul>
-                    </li>
-                </ol>
-                <h4>📈 Indicateurs clés à surveiller</h4>
-                <ul>
-                    <li>Tendance d'épuisement : {risk_df['depletion_rate'].mean():.2%} en moyenne</li>
-                    <li>Volatilité moyenne : {risk_df['volatility'].mean():.2%}</li>
-                    <li>Produits avec historique de rupture : {risk_df['actual_rupture'].sum()}</li>
-                </ul>
+            <div class="product-card">
+                <strong>{row['Produit']}</strong><br>
+                <small>Code: {row['Code']} | ID: {row['ID']}</small>
             </div>
             """, unsafe_allow_html=True)
-        else:
-            st.warning("Aucun produit ne répond aux critères d'analyse")
-
-# ============================================================================
-# PRÉDICTION AVEC DEEP LEARNING
-# ============================================================================
-if 'products' in st.session_state:
+        
+        with col2:
+            score = row['Score risque']
+            if score >= risk_threshold:
+                st.markdown(f'<div class="risk-score-critical" style="font-size: 1rem; padding: 8px;">{score:.0f}<br><small>Score</small></div>', unsafe_allow_html=True)
+            elif score >= risk_threshold - 20:
+                st.markdown(f'<div class="risk-score-high" style="font-size: 1rem; padding: 8px;">{score:.0f}<br><small>Score</small></div>', unsafe_allow_html=True)
+            elif score >= 30:
+                st.markdown(f'<div class="risk-score-medium" style="font-size: 1rem; padding: 8px;">{score:.0f}<br><small>Score</small></div>', unsafe_allow_html=True)
+            else:
+                st.markdown(f'<div class="risk-score-low" style="font-size: 1rem; padding: 8px;">{score:.0f}<br><small>Score</small></div>', unsafe_allow_html=True)
+        
+        with col3:
+            st.metric("Tendance ventes", row['Tendance ventes'])
+        with col4:
+            st.metric("Volatilité", row['Volatilité ventes'])
+        with col5:
+            st.metric("Ventes 30j", f"{row['Quantité vendue (30j)']:,.0f}")
+    
     st.markdown("---")
-    st.markdown("## 🤖 Prédiction Deep Learning - Rupture dans les 7 jours")
+    
+    # Graphiques
+    st.subheader("📊 Visualisations")
     
     col1, col2 = st.columns(2)
-    with col1:
-        lstm_epochs = st.slider("Nombre d'epochs d'entraînement", 20, 100, 50)
-    with col2:
-        lstm_hidden_size = st.selectbox("Taille du réseau LSTM", [32, 64, 128, 256], index=2)
     
-    if st.button("🧠 LANCER LA PRÉDICTION AVEC LSTM", type="primary", use_container_width=True):
-        with st.spinner("Entraînement du modèle Deep Learning en cours..."):
-            products = st.session_state['products']
+    with col1:
+        fig_hist = px.histogram(df_results, x='Score risque', nbins=20,
+                                title="Distribution des scores de risque",
+                                color_discrete_sequence=['#dc3545'])
+        fig_hist.update_layout(xaxis_title="Score de risque", yaxis_title="Nombre de produits")
+        st.plotly_chart(fig_hist, use_container_width=True)
+    
+    with col2:
+        level_counts = df_results['Niveau'].value_counts().reset_index()
+        level_counts.columns = ['Niveau', 'Nombre']
+        fig_pie = px.pie(level_counts, values='Nombre', names='Niveau',
+                        title="Répartition par niveau de risque",
+                        color='Niveau',
+                        color_discrete_map={'Critique': '#dc3545', 'Élevé': '#fd7e14',
+                                          'Moyen': '#ffc107', 'Faible': '#28a745'})
+        st.plotly_chart(fig_pie, use_container_width=True)
+    
+    # Évolution des stocks - Produits critiques
+    st.subheader("📉 Analyse détaillée des produits critiques")
+    
+    critical_products = df_results[df_results['Niveau'] == 'Critique']['ID'].tolist()
+    
+    if critical_products:
+        selected_product_id = st.selectbox(
+            "Sélectionner un produit critique", 
+            critical_products,
+            format_func=lambda x: df_results[df_results['ID'] == x]['Produit'].iloc[0] if x in df_results['ID'].values else str(x)
+        )
+        
+        if selected_product_id in products_data:
+            product_data = products_data[selected_product_id]
+            product_info = df_results[df_results['ID'] == selected_product_id].iloc[0]
             
-            # Préparer les séquences pour tous les produits
-            all_sequences = []
-            all_labels = []
-            product_ids = []
+            # Graphique d'évolution
+            fig = make_subplots(
+                rows=2, cols=1,
+                subplot_titles=("Évolution du stock", "Ventes quotidiennes"),
+                vertical_spacing=0.12
+            )
             
-            seq_length = 30
-            scaler = MinMaxScaler()
+            fig.add_trace(
+                go.Scatter(x=product_data['Date'], y=product_data['stock'],
+                          mode='lines', name='Stock',
+                          line=dict(color='#dc3545', width=2)),
+                row=1, col=1
+            )
             
-            for product in products:
-                stock_series = np.array(product['stock_series']).reshape(-1, 1)
-                
-                if len(stock_series) < 60:
-                    continue
-                
-                # Normaliser
-                scaled_stock = scaler.fit_transform(stock_series)
-                
-                # Créer séquences
-                for i in range(seq_length, len(scaled_stock) - 7):
-                    sequence = scaled_stock[i-seq_length:i]
-                    future_stock = scaled_stock[i+7:i+8]
-                    
-                    # Label: rupture si stock futur < 20% de la moyenne historique
-                    historical_mean = np.mean(scaled_stock[:i])
-                    label = 1 if future_stock[0][0] < historical_mean * 0.3 else 0
-                    
-                    all_sequences.append(sequence)
-                    all_labels.append(label)
-                    product_ids.append(product['product_id'])
+            # Seuils
+            safety_stock = product_data['safety_stock'].iloc[-1] if len(product_data) > 0 else 0
+            reorder_point = product_data['reorder_point'].iloc[-1] if len(product_data) > 0 else 0
             
-            if len(all_sequences) > 100:
-                X = np.array(all_sequences)
-                y = np.array(all_labels)
-                
-                # Split
-                X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-                
-                # Convertir en tenseurs PyTorch
-                X_train_tensor = torch.FloatTensor(X_train)
-                y_train_tensor = torch.FloatTensor(y_train).reshape(-1, 1)
-                X_test_tensor = torch.FloatTensor(X_test)
-                y_test_tensor = torch.FloatTensor(y_test).reshape(-1, 1)
-                
-                # Créer le modèle
-                model = RiskScoringLSTM(input_size=1, hidden_size=lstm_hidden_size, num_layers=2)
-                criterion = nn.BCELoss()
-                optimizer = optim.Adam(model.parameters(), lr=0.001)
-                
-                # Entraînement avec barre de progression
-                train_progress = st.progress(0)
-                loss_placeholder = st.empty()
-                
-                model.train()
-                for epoch in range(lstm_epochs):
-                    optimizer.zero_grad()
-                    output = model(X_train_tensor)
-                    loss = criterion(output, y_train_tensor)
-                    loss.backward()
-                    optimizer.step()
-                    
-                    train_progress.progress((epoch + 1) / lstm_epochs)
-                    if (epoch + 1) % 10 == 0:
-                        loss_placeholder.info(f"Epoch {epoch+1}/{lstm_epochs} - Loss: {loss.item():.4f}")
-                
-                train_progress.empty()
-                loss_placeholder.empty()
-                
-                # Évaluation
-                model.eval()
-                with torch.no_grad():
-                    predictions = model(X_test_tensor).numpy()
-                    pred_classes = (predictions > 0.5).astype(int)
-                    
-                    accuracy = accuracy_score(y_test, pred_classes)
-                    precision = precision_score(y_test, pred_classes, zero_division=0)
-                    recall = recall_score(y_test, pred_classes, zero_division=0)
-                    f1 = f1_score(y_test, pred_classes, zero_division=0)
-                
-                st.success(f"✅ Modèle entraîné avec succès!")
-                
-                # Métriques du modèle
-                st.markdown("### 📊 Performance du modèle")
-                
-                col1, col2, col3, col4 = st.columns(4)
-                with col1:
-                    st.metric("Accuracy", f"{accuracy:.2%}")
-                with col2:
-                    st.metric("Precision", f"{precision:.2%}")
-                with col3:
-                    st.metric("Recall", f"{recall:.2%}")
-                with col4:
-                    st.metric("F1-Score", f"{f1:.2%}")
-                
-                # Prédictions sur les produits
-                st.markdown("### 🎯 Prédictions de rupture par produit")
-                
-                product_predictions = []
-                
-                for product in products[:30]:  # Limite à 30 produits pour performance
-                    stock_series = np.array(product['stock_series']).reshape(-1, 1)
-                    
-                    if len(stock_series) >= seq_length:
-                        # Normaliser avec le même scaler
-                        scaled_stock = scaler.fit_transform(stock_series)
-                        
-                        # Dernière séquence
-                        last_sequence = scaled_stock[-seq_length:]
-                        input_tensor = torch.FloatTensor(last_sequence).unsqueeze(0)
-                        
-                        with torch.no_grad():
-                            risk_prob = model(input_tensor).numpy()[0][0]
-                        
-                        # Score de risque (0-100)
-                        risk_score = risk_prob * 100
-                        
-                        product_predictions.append({
-                            'Produit': product['product_name'],
-                            'Catégorie': product['category'],
-                            'Risque rupture (7j)': f"{risk_prob:.1%}",
-                            'Score risque': f"{risk_score:.0f}/100",
-                            'Niveau': '🔴 Critique' if risk_prob > 0.7 else '🟠 Élevé' if risk_prob > 0.5 else '🟡 Moyen' if risk_prob > 0.3 else '🟢 Faible',
-                            'Action recommandée': 'Commande urgente' if risk_prob > 0.7 else 'Surveillance renforcée' if risk_prob > 0.5 else 'Suivi normal' if risk_prob > 0.3 else 'Stock OK'
-                        })
-                
-                pred_df = pd.DataFrame(product_predictions)
-                pred_df = pred_df.sort_values('Risque rupture (7j)', ascending=False)
-                st.dataframe(pred_df, use_container_width=True)
-                
-                # Graphique des prédictions
-                st.markdown("### 📈 Distribution des probabilités de rupture")
-                
-                risk_probs = [float(p['Risque rupture (7j)'].replace('%', '')) / 100 for p in product_predictions]
-                
-                fig_pred = px.histogram(x=risk_probs, nbins=20,
-                                        title="Distribution des probabilités de rupture à 7 jours",
-                                        labels={'x': 'Probabilité de rupture', 'y': 'Nombre de produits'},
-                                        color_discrete_sequence=['#dc3545'])
-                st.plotly_chart(fig_pred, use_container_width=True)
-                
-                # Recommandations basées sur le modèle
-                critical_pred = [p for p in product_predictions if 'Critique' in p['Niveau']]
-                high_pred = [p for p in product_predictions if 'Élevé' in p['Niveau']]
-                
-                st.markdown("### 💡 Alertes et recommandations")
-                
-                if critical_pred:
-                    st.error(f"""
-                    ⚠️ **ALERTE CRITIQUE** - {len(critical_pred)} produits risquent une rupture dans les 7 jours :
-                    
-                    {', '.join([p['Produit'] for p in critical_pred[:5]])}
-                    
-                    **Actions immédiates** : Commander d'urgence ces produits et contacter les fournisseurs.
-                    """)
-                
-                if high_pred:
-                    st.warning(f"""
-                    🟠 **SURVEILLANCE RENFORCÉE** - {len(high_pred)} produits présentent un risque élevé :
-                    
-                    {', '.join([p['Produit'] for p in high_pred[:5]])}
-                    
-                    **Actions** : Planifier une commande préventive dans les 3-5 jours.
-                    """)
-                
-            else:
-                st.warning("Pas assez de données pour l'entraînement du modèle (minimum 100 séquences requises)")
+            fig.add_hline(y=safety_stock, line_dash="dash", line_color="orange",
+                         annotation_text="Stock sécurité", row=1, col=1)
+            fig.add_hline(y=reorder_point, line_dash="dash", line_color="yellow",
+                         annotation_text="Point commande", row=1, col=1)
+            
+            fig.add_trace(
+                go.Bar(x=product_data['Date'], y=product_data['Quantity'],
+                       name='Ventes', marker_color='#17a2b8'),
+                row=2, col=1
+            )
+            
+            fig.update_layout(height=600, showlegend=True,
+                            title_text=f"Analyse produit: {product_info['Produit']}")
+            fig.update_xaxes(title_text="Date", row=2, col=1)
+            fig.update_yaxes(title_text="Quantité", row=1, col=1)
+            fig.update_yaxes(title_text="Ventes", row=2, col=1)
+            
+            st.plotly_chart(fig, use_container_width=True)
+            
+            # Métriques supplémentaires
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                stock_ratio = product_data['stock_ratio'].iloc[-1] if len(product_data) > 0 else 0
+                st.metric("Ratio stock/point commande", f"{stock_ratio:.1%}")
+            with col2:
+                avg_sales = product_data['Quantity'].tail(7).mean() if len(product_data) >= 7 else 1
+                days_to_rupture = product_data['stock'].iloc[-1] / avg_sales if avg_sales > 0 else 999
+                st.metric("Jours avant rupture estimés", f"{days_to_rupture:.0f}")
+            with col3:
+                st.metric("Stock actuel", f"{product_info['Stock actuel']:,.0f}")
+            with col4:
+                st.metric("Score risque", f"{product_info['Score risque']:.0f}/100")
+    
+    st.markdown("---")
+    
+    # Tableau complet
+    st.subheader("📋 Liste complète des produits")
+    
+    display_df = df_results[['Produit', 'Code', 'Niveau', 'Score risque', 'Score LSTM', 
+                             'Tendance ventes', 'Volatilité ventes', 'Stock actuel', 
+                             'Quantité vendue (30j)', 'Rupture récente']].copy()
+    st.dataframe(display_df, use_container_width=True)
+    
+    # Export
+    csv = df_results.to_csv(index=False).encode('utf-8')
+    st.download_button("📥 Télécharger les résultats (CSV)", csv,
+                      f"rupture_risk_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                      "text/csv")
+    
+    # Recommandations
+    st.markdown("---")
+    st.subheader("💡 Recommandations")
+    
+    n_critical = len(df_results[df_results['Niveau'] == 'Critique'])
+    n_high = len(df_results[df_results['Niveau'] == 'Élevé'])
+    
+    # Produits les plus critiques
+    top_critical = df_results[df_results['Niveau'] == 'Critique'].head(5)['Produit'].tolist()
+    
+    st.markdown(f"""
+    <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 1.5rem; border-radius: 15px; color: white;">
+        <h4>🎯 Plan d'action prioritaire</h4>
+        <ul>
+            <li><strong>🔴 {n_critical} produit(s) critique(s)</strong> : Commander en URGENCE (J+0)</li>
+            <li><strong>🟠 {n_high} produit(s) à risque élevé</strong> : Commande préventive sous 5 jours</li>
+            <li><strong>📊 Score moyen : {df_results['Score risque'].mean():.1f}/100</strong></li>
+        </ul>
+        <h4>📋 Produits prioritaires</h4>
+        <ol>
+            {''.join([f'<li><strong>{p}</strong></li>' for p in top_critical]) if top_critical else '<li>Aucun produit critique</li>'}
+        </ol>
+        <h4>📋 Actions recommandées</h4>
+        <ol>
+            <li>Réapprovisionnement immédiat des produits critiques</li>
+            <li>Augmenter le stock de sécurité de 30% pour les produits à forte volatilité</li>
+            <li>Mettre en place des alertes quotidiennes sur les seuils critiques</li>
+            <li>Réviser les niveaux de réapprovisionnement hebdomadairement</li>
+        </ol>
+    </div>
+    """, unsafe_allow_html=True)
 
+else:
+    st.info("👈 Sélectionnez vos paramètres et cliquez sur 'LANCER L'ANALYSE' dans la barre latérale pour commencer")
+
+# Footer
 st.markdown("---")
 st.markdown("""
 <div style="text-align: center; color: #6c757d;">
-    <p>⚠️ <strong>Risk Scoring Deep Learning</strong> - Identification des produits à risque de rupture</p>
-    <p>📊 Analyse basée sur LSTM | 🎯 Score 0-100 | 🔔 Alertes automatiques</p>
-    <p>💡 Version autonome - Données générées en interne</p>
+    <p>⚠️ <strong>Risk Scoring Deep Learning</strong> - Analyse prédictive des ruptures de stock</p>
+    <p>📊 Score 0-100 | 🔔 Alertes automatiques | 🎯 Recommandations stratégiques</p>
+    <p>📡 Données en temps réel depuis SQL Server</p>
 </div>
 """, unsafe_allow_html=True)
